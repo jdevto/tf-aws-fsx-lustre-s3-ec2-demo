@@ -48,15 +48,6 @@ resource "aws_iam_role_policy" "fsx_s3" {
         Resource = "*"
       },
       {
-        Sid    = "AllowFSxExportTasks"
-        Effect = "Allow"
-        Action = [
-          "fsx:CreateDataRepositoryTask",
-          "fsx:DescribeDataRepositoryTasks"
-        ]
-        Resource = "*"
-      },
-      {
         Sid    = "AllowS3ReadWriteForLustre"
         Effect = "Allow"
         Action = [

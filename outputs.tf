@@ -24,8 +24,8 @@ output "fsx_mount_name" {
 }
 
 output "fsx_mount_command" {
-  description = "Command to mount FSx filesystem"
-  value       = "sudo mount -t lustre ${aws_fsx_lustre_file_system.this.dns_name}@tcp:/${aws_fsx_lustre_file_system.this.mount_name} /mnt/fsx"
+  description = "Command to mount FSx filesystem (with proper mount options per AWS documentation)"
+  value       = "sudo mount -t lustre -o relatime,flock ${aws_fsx_lustre_file_system.this.dns_name}@tcp:/${aws_fsx_lustre_file_system.this.mount_name} /mnt/fsx"
 }
 
 output "fsx_file_system_id" {
@@ -33,9 +33,9 @@ output "fsx_file_system_id" {
   value       = aws_fsx_lustre_file_system.this.id
 }
 
-output "export_to_s3_command" {
-  description = "Command to manually export FSx files to S3 (SCRATCH_2 requires manual export)"
-  value       = "aws fsx create-data-repository-task --file-system-id ${aws_fsx_lustre_file_system.this.id} --type EXPORT_TO_REPOSITORY"
+output "import_from_s3_command" {
+  description = "Command to manually import existing S3 files to FSx (for files that existed before DRA creation)"
+  value       = "aws fsx create-data-repository-task --file-system-id ${aws_fsx_lustre_file_system.this.id} --type IMPORT_METADATA_FROM_REPOSITORY --paths '[\"/\"]'"
 }
 
 output "autoscaling_group_name" {
@@ -82,11 +82,13 @@ output "test_commands" {
     # 2. List imported files from S3 (metadata import - files appear instantly)
     ls -lah /mnt/fsx/
 
-    # 3. Read a file (triggers lazy load from S3 - first read is slower)
-    time cat /mnt/fsx/<file>
+    # 3. Read any file (triggers lazy load from S3 - first read is slower)
+    # Replace <file-path> with actual file path from your S3 bucket
+    FILE=$(find /mnt/fsx -type f | head -1)
+    [ -n "$FILE" ] && time cat "$FILE" > /dev/null || echo "No files found - trigger import first"
 
     # 4. Read same file again (cached in Lustre - subsequent reads are faster)
-    time cat /mnt/fsx/<file>
+    [ -n "$FILE" ] && time cat "$FILE" > /dev/null || echo "No files found"
 
     # 5. Create new file in FSx
     echo "test content" > /mnt/fsx/test-file.txt
@@ -95,22 +97,31 @@ output "test_commands" {
     ls -lah /mnt/fsx/test-file.txt
     cat /mnt/fsx/test-file.txt
 
-    # 7. Export files from FSx to S3 (SCRATCH_2 requires manual export tasks)
-    # Note: FSx Lustre SCRATCH_2 does NOT automatically export to S3
-    # You must manually trigger export tasks using:
+    # 7. Import existing S3 files to FSx (files existing before DRA creation need manual import)
+    # Note: Automatic import only imports NEW files added after DRA creation
+    # For existing files, trigger a manual import:
     FSX_ID="$(terraform output -raw fsx_file_system_id)"
     aws fsx create-data-repository-task \
       --file-system-id $FSX_ID \
-      --type EXPORT_TO_REPOSITORY
+      --type IMPORT_METADATA_FROM_REPOSITORY \
+      --paths '["/"]'
 
-    # Wait for export to complete (check task status)
-    # Export tasks can take several minutes depending on file size
+    # Wait for import to complete (files appear as metadata, data loads on first access)
 
-    # 8. Verify file synced to S3 (from your local machine or another instance)
-    aws s3 ls s3://${module.s3.s3_bucket_name}/test-file.txt
-    aws s3 cp s3://${module.s3.s3_bucket_name}/test-file.txt -
+    # 8. Verify files imported from S3 (metadata appears immediately)
+    ls -lah /mnt/fsx/
+    # Files exist as metadata - actual data loads lazily on first read
 
-    # 9. Test multi-instance access (connect to second EC2 instance)
+    # 9. Test lazy loading (first read loads from S3, slower)
+    # Find any file and read it - first read loads from S3
+    TEST_FILE=$(find /mnt/fsx -type f | head -1)
+    [ -n "$TEST_FILE" ] && time cat "$TEST_FILE" > /dev/null || echo "No files available - import may still be in progress"
+
+    # 10. Test cached read (subsequent reads from FSx cache, faster)
+    # Read the same file again - should be faster (cached in FSx)
+    [ -n "$TEST_FILE" ] && time cat "$TEST_FILE" > /dev/null || echo "No files available"
+
+    # 11. Test multi-instance access (connect to second EC2 instance)
     SECOND_INSTANCE=$(echo $INSTANCE_IDS | tail -n1)
     aws ssm start-session --target $SECOND_INSTANCE
 
@@ -118,7 +129,7 @@ output "test_commands" {
     ls -lah /mnt/fsx/
     cat /mnt/fsx/test-file.txt
 
-    # 10. Modify file from second instance and verify sync
+    # 12. Modify file from second instance and verify sync
     echo "modified from instance 2" >> /mnt/fsx/test-file.txt
   EOT
 }

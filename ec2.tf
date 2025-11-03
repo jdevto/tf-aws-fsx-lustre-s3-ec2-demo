@@ -14,9 +14,8 @@ resource "aws_launch_template" "client" {
   }
 
   user_data = base64encode(templatefile("${path.module}/user_data.sh", {
-    fsx_dns_name       = aws_fsx_lustre_file_system.this.dns_name
-    fsx_mount_name     = aws_fsx_lustre_file_system.this.mount_name
-    fsx_file_system_id = aws_fsx_lustre_file_system.this.id
+    fsx_dns_name   = aws_fsx_lustre_file_system.this.dns_name
+    fsx_mount_name = aws_fsx_lustre_file_system.this.mount_name
   }))
 
   tag_specifications {
